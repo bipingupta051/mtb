@@ -36,6 +36,7 @@ app.use(cors({
   },
   credentials: true,
 }));
+app.put("/api/shop/logo", express.json({ limit: "720kb" }));
 app.use(express.json({ limit: "64kb" }));
 app.use(cookieParser());
 
@@ -69,6 +70,10 @@ const invoiceSchema = z.object({
   customerName: z.string().trim().min(1).max(160),
   items: z.array(invoiceItemSchema).min(1).max(100),
   method: z.enum(["UPI", "CARD", "CASH", "BANK"]).default("UPI"),
+});
+
+const shopLogoSchema = z.object({
+  dataUrl: z.string().max(700000).nullable(),
 });
 
 const productSchema = z.object({
@@ -109,6 +114,23 @@ function issueSession(response: Response, user: UserRow): void {
 
 function zodErrorMessage(error: z.ZodError): string {
   return error.issues.map((issue) => issue.message).join(". ");
+}
+
+function decodeShopLogo(dataUrl: string): Buffer | null {
+  const match = /^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/.exec(dataUrl);
+  if (!match) return null;
+  const encoded = match[1];
+  const image = Buffer.from(encoded, "base64");
+  if (
+    image.length > 512 * 1024 ||
+    image.toString("base64") !== encoded ||
+    image[0] !== 0xff ||
+    image[1] !== 0xd8 ||
+    image[2] !== 0xff
+  ) {
+    return null;
+  }
+  return image;
 }
 
 function isPostgresError(error: unknown, code: string): boolean {
@@ -233,6 +255,43 @@ api.post("/auth/login", authLimiter, async (request, response) => {
 api.post("/auth/logout", (_request, response) => {
   clearSessionCookie(response);
   response.status(204).end();
+});
+
+api.get("/shop/logo", requireShopkeeper, async (request, response) => {
+  const { shopId } = requireAuthContext(request);
+  const result = await pool.query<{ shop_logo: Buffer | null }>(
+    "SELECT shop_logo FROM shops WHERE id = $1",
+    [shopId],
+  );
+  const logo = result.rows[0]?.shop_logo ?? null;
+  response.json({
+    dataUrl: logo ? `data:image/jpeg;base64,${logo.toString("base64")}` : null,
+  });
+});
+
+api.put("/shop/logo", requireShopkeeper, async (request, response) => {
+  const parsed = shopLogoSchema.safeParse(request.body);
+  if (!parsed.success) {
+    response.status(400).json({ error: "Choose a JPG or PNG shop image to upload." });
+    return;
+  }
+
+  const logo = parsed.data.dataUrl === null ? null : decodeShopLogo(parsed.data.dataUrl);
+  if (parsed.data.dataUrl !== null && !logo) {
+    response.status(400).json({ error: "The shop image is invalid or too large. Choose a JPG or PNG image under 512 KB after optimization." });
+    return;
+  }
+
+  const { shopId } = requireAuthContext(request);
+  const result = await pool.query(
+    "UPDATE shops SET shop_logo = $1 WHERE id = $2",
+    [logo, shopId],
+  );
+  if (result.rowCount === 0) {
+    response.status(404).json({ error: "Shop profile not found." });
+    return;
+  }
+  response.json({ dataUrl: parsed.data.dataUrl });
 });
 
 api.get("/auth/me", requireShopkeeper, async (request, response) => {
@@ -502,6 +561,10 @@ app.use("/api", api);
 const errorHandler: ErrorRequestHandler = (error, _request, response, _next) => {
   console.error("API request failed:", error);
   if (response.headersSent) return;
+  if (typeof error === "object" && error !== null && "status" in error && error.status === 413) {
+    response.status(413).json({ error: "Shop images must be at most 512 KB after optimization." });
+    return;
+  }
   response.status(500).json({ error: "The server could not complete the request." });
 };
 app.use(errorHandler);

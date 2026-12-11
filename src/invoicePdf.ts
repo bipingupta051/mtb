@@ -22,7 +22,25 @@ function drawItemsHeader(document: jsPDF, y: number): void {
   document.text("TOTAL", 190, y + 7, { align: "right" });
 }
 
-export async function downloadInvoicePdf(invoice: InvoiceRecord, shopName: string): Promise<void> {
+function drawStorefront(document: jsPDF, x: number, y: number): void {
+  document.setFillColor(255, 255, 255);
+  document.roundedRect(x, y, 26, 26, 4, 4, "F");
+  document.setFillColor(215, 242, 122);
+  document.roundedRect(x + 4, y + 5, 18, 7, 2, 2, "F");
+  document.setFillColor(21, 58, 50);
+  document.rect(x + 5, y + 13, 16, 8, "F");
+  document.setFillColor(255, 255, 255);
+  document.rect(x + 7, y + 14, 12, 6, "F");
+  document.setFillColor(215, 242, 122);
+  document.rect(x + 9, y + 16, 3, 4, "F");
+  document.rect(x + 14, y + 16, 3, 4, "F");
+}
+
+export async function downloadInvoicePdf(
+  invoice: InvoiceRecord,
+  shopName: string,
+  shopLogoDataUrl: string | null = null,
+): Promise<void> {
   const { jsPDF: JsPDF } = await import("jspdf");
   const document = new JsPDF({ format: "a4", unit: "mm" });
   const pageWidth = document.internal.pageSize.getWidth();
@@ -36,10 +54,17 @@ export async function downloadInvoicePdf(invoice: InvoiceRecord, shopName: strin
 
   document.setFillColor(21, 58, 50);
   document.rect(0, 0, pageWidth, 50, "F");
+  if (shopLogoDataUrl) {
+    document.setFillColor(255, 255, 255);
+    document.roundedRect(margin, 12, 26, 26, 4, 4, "F");
+    document.addImage(shopLogoDataUrl, "JPEG", margin + 1, 13, 24, 24);
+  } else {
+    drawStorefront(document, margin, 12);
+  }
   document.setFont("helvetica", "bold");
   document.setFontSize(22);
   document.setTextColor(255, 255, 255);
-  document.text("myapp.", margin, 21);
+  document.text("myapp.", margin + 34, 20);
   document.setFontSize(10);
   document.setTextColor(215, 242, 122);
   document.text("INVOICE", pageWidth - margin, 18, { align: "right" });
@@ -48,7 +73,7 @@ export async function downloadInvoicePdf(invoice: InvoiceRecord, shopName: strin
   document.text(invoice.id, pageWidth - margin, 27, { align: "right" });
   document.setFont("helvetica", "normal");
   document.setFontSize(10);
-  document.text(document.splitTextToSize(shopName, 112), margin, 37);
+  document.text(document.splitTextToSize(shopName, 90), margin + 34, 36);
 
   document.setFont("helvetica", "bold");
   document.setFontSize(8);

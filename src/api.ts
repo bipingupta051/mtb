@@ -121,6 +121,12 @@ export const api = {
 
   logout: () => request<void>("/auth/logout", { method: "POST" }),
   me: () => request<{ user: SessionUser }>("/auth/me"),
+  shopLogo: () => request<{ dataUrl: string | null }>("/shop/logo"),
+  updateShopLogo: (dataUrl: string | null) =>
+    request<{ dataUrl: string | null }>("/shop/logo", {
+      method: "PUT",
+      body: JSON.stringify({ dataUrl }),
+    }),
   summary: () => request<DashboardSummary>("/dashboard/summary"),
   invoices: () => request<InvoiceRecord[]>("/invoices"),
   createInvoice: (input: { customerName: string; items: InvoiceItemInput[]; method: PaymentMethod }) =>

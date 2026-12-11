@@ -104,12 +104,47 @@ const compactCurrency = (amount: number) => {
   return `₹${Math.round(amount)}`;
 };
 
+async function optimizeShopImage(file: File): Promise<string> {
+  if (!["image/jpeg", "image/png"].includes(file.type)) {
+    throw new Error("Choose a JPG or PNG image.");
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    throw new Error("Choose an image smaller than 5 MB.");
+  }
+
+  const image = await createImageBitmap(file);
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = 512;
+    canvas.height = 512;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("This browser could not process the shop image.");
+
+    context.fillStyle = "#fff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    const scale = 512 / Math.max(image.width, image.height);
+    const width = image.width * scale;
+    const height = image.height * scale;
+    context.drawImage(image, (512 - width) / 2, (512 - height) / 2, width, height);
+
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+    const encoded = dataUrl.slice(dataUrl.indexOf(",") + 1);
+    if (Math.ceil(encoded.length * 3 / 4) > 512 * 1024) {
+      throw new Error("This image could not be reduced enough. Try a simpler photo.");
+    }
+    return dataUrl;
+  } finally {
+    image.close();
+  }
+}
+
 function App() {
   const [signedIn, setSignedIn] = useState(false);
   const [role, setRole] = useState<Role>("shopkeeper");
   const [authMode, setAuthMode] = useState<AuthMode>("choose");
   const [profileName, setProfileName] = useState("");
   const [storeName, setStoreName] = useState("");
+  const [shopLogo, setShopLogo] = useState<string | null>(null);
   const [page, setPage] = useState<Page>("Overview");
   const [invoices, setInvoices] = useState<InvoiceRecord[]>([]);
   const [products, setProducts] = useState<ProductRecord[]>([]);
@@ -118,6 +153,9 @@ function App() {
   const [search, setSearch] = useState("");
   const [invoiceOpen, setInvoiceOpen] = useState(false);
   const [productOpen, setProductOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [savingShopLogo, setSavingShopLogo] = useState(false);
+  const [shopLogoError, setShopLogoError] = useState("");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [toast, setToast] = useState("");
   const [authError, setAuthError] = useState("");
@@ -134,6 +172,7 @@ function App() {
   const [productStock, setProductStock] = useState("0");
   const [productPrice, setProductPrice] = useState("");
   const dataRequestId = useRef(0);
+  const shopLogoRequestId = useRef(0);
   const nextInvoiceItemId = useRef(1);
   const nav = role === "admin" ? adminNav : shopkeeperNav;
   const person = role === "admin"
@@ -198,6 +237,17 @@ function App() {
     setDataError("");
     setProfileName(user.name);
     setStoreName(user.shopName);
+    setShopLogo(null);
+    setShopLogoError("");
+    setSavingShopLogo(false);
+    const logoRequestId = ++shopLogoRequestId.current;
+    void api.shopLogo().then(({ dataUrl }) => {
+      if (logoRequestId === shopLogoRequestId.current) setShopLogo(dataUrl);
+    }).catch((error: unknown) => {
+      if (logoRequestId === shopLogoRequestId.current) {
+        showToast(error instanceof Error ? `Could not load the shop image: ${error.message}` : "Could not load the shop image.");
+      }
+    });
     setRole("shopkeeper");
     setPage("Overview");
     setSearch("");
@@ -266,10 +316,51 @@ function App() {
 
   async function downloadInvoice(invoice: InvoiceRecord): Promise<void> {
     try {
-      await downloadInvoicePdf(invoice, storeName);
+      await downloadInvoicePdf(invoice, storeName, shopLogo);
       showToast("Invoice PDF downloaded.");
     } catch (error) {
       showToast(error instanceof Error ? `Could not create PDF: ${error.message}` : "Could not create the invoice PDF.");
+    }
+  }
+
+  async function uploadShopLogo(event: React.ChangeEvent<HTMLInputElement>): Promise<void> {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+
+    const requestId = ++shopLogoRequestId.current;
+    setSavingShopLogo(true);
+    setShopLogoError("");
+    try {
+      const dataUrl = await optimizeShopImage(file);
+      const result = await api.updateShopLogo(dataUrl);
+      if (requestId !== shopLogoRequestId.current) return;
+      setShopLogo(result.dataUrl);
+      showToast("Shop image saved and will appear on invoices.");
+    } catch (error) {
+      if (requestId === shopLogoRequestId.current) {
+        setShopLogoError(error instanceof Error ? error.message : "Could not save the shop image.");
+      }
+    } finally {
+      if (requestId === shopLogoRequestId.current) setSavingShopLogo(false);
+    }
+  }
+
+  async function removeShopLogo(): Promise<void> {
+    const requestId = ++shopLogoRequestId.current;
+    setSavingShopLogo(true);
+    setShopLogoError("");
+    try {
+      const result = await api.updateShopLogo(null);
+      if (requestId !== shopLogoRequestId.current) return;
+      setShopLogo(result.dataUrl);
+      showToast("Shop image removed.");
+    } catch (error) {
+      if (requestId === shopLogoRequestId.current) {
+        setShopLogoError(error instanceof Error ? error.message : "Could not remove the shop image.");
+      }
+    } finally {
+      if (requestId === shopLogoRequestId.current) setSavingShopLogo(false);
     }
   }
 
@@ -306,6 +397,7 @@ function App() {
     try {
       await api.logout();
       dataRequestId.current += 1;
+      shopLogoRequestId.current += 1;
       setSignedIn(false);
       setAuthMode("choose");
       setPage("Overview");
@@ -313,6 +405,8 @@ function App() {
       setInvoices([]);
       setProducts([]);
       setCustomers([]);
+      setShopLogo(null);
+      setSettingsOpen(false);
       setDataLoading(false);
       setDataError("");
     } catch (error) {
@@ -368,7 +462,9 @@ function App() {
           <button className="icon-button sidebar-close" aria-label="Close menu" onClick={() => setMobileNavOpen(false)}><X size={19} /></button>
         </div>
         <div className="store-switcher">
-          <div className="store-avatar">{storeName.trim().slice(0, 1).toUpperCase() || "S"}</div>
+          <div className="store-avatar">{shopLogo
+            ? <img className="store-avatar-image" src={shopLogo} alt="" />
+            : storeName.trim().slice(0, 1).toUpperCase() || "S"}</div>
           <div className="store-copy"><strong>{storeName}</strong><span>Shopkeeper workspace</span></div>
           <ChevronDown size={15} className="store-chevron" />
         </div>
@@ -394,12 +490,12 @@ function App() {
             <p><strong>A little tip</strong><span>Keep your stock updated to never miss a sale.</span></p>
             <ArrowRight size={15} />
           </div>
-          <button className="nav-link settings-link" onClick={() => showToast("Settings will be available soon.")}><Settings size={18} /><span>Settings</span></button>
+          <button className="nav-link settings-link" onClick={() => { setShopLogoError(""); setSettingsOpen(true); }}><Settings size={18} /><span>Settings</span></button>
           <div className="profile">
             <div className="avatar avatar-lavender">{person.initials}</div>
             <div className="profile-copy"><strong>{person.name}</strong><span>{person.title}</span></div>
-            <button className="icon-button profile-menu" aria-label="Sign out" title="Sign out" onClick={() => { setMobileNavOpen(false); void signOut(); }}><LogOut size={17} /></button>
           </div>
+          <button className="nav-link logout-link" onClick={() => { setMobileNavOpen(false); void signOut(); }}><LogOut size={18} /><span>Log out</span></button>
         </div>
       </aside>
 
@@ -512,6 +608,35 @@ function App() {
             </select>
             <button className="button button-primary modal-submit" type="submit" disabled={savingInvoice}>{savingInvoice ? "Saving…" : <><Plus size={16} /> Create invoice</>}</button>
           </form>
+        </div>
+      )}
+      {settingsOpen && (
+        <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !savingShopLogo) setSettingsOpen(false); }}>
+          <section className="invoice-modal shop-settings-modal" role="dialog" aria-modal="true" aria-labelledby="shop-settings-title">
+            <div className="modal-heading">
+              <div className="modal-icon"><ShoppingBag size={20} /></div>
+              <button type="button" className="icon-button" aria-label="Close settings" onClick={() => setSettingsOpen(false)}><X size={19} /></button>
+            </div>
+            <h2 id="shop-settings-title">Shop profile</h2>
+            <p>Add a shop photo or logo. It appears beside your shop name and on downloaded invoices.</p>
+            <div className="shop-logo-preview">
+              {shopLogo ? <img src={shopLogo} alt={`${storeName} shop image preview`} /> : <ShoppingBag size={36} />}
+            </div>
+            <label className="field-label" htmlFor="shop-logo-file">Shop image</label>
+            <input
+              id="shop-logo-file"
+              className="form-input shop-logo-file"
+              type="file"
+              accept="image/jpeg,image/png"
+              aria-describedby="shop-image-help"
+              disabled={savingShopLogo}
+              onChange={(event) => void uploadShopLogo(event)}
+            />
+            <span id="shop-image-help" className="shop-image-help">JPG or PNG, up to 5 MB. Images are resized and optimized before saving.</span>
+            {shopLogo && <button type="button" className="text-button shop-logo-remove" onClick={() => void removeShopLogo()} disabled={savingShopLogo}>Remove shop image</button>}
+            {savingShopLogo && <p className="shop-image-status" role="status">Saving shop image…</p>}
+            {shopLogoError && <p className="auth-error" role="alert">{shopLogoError}</p>}
+          </section>
         </div>
       )}
       {productOpen && (
