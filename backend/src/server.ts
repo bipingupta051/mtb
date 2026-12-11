@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
 import cookieParser from "cookie-parser";
 import cors from "cors";
@@ -58,9 +58,16 @@ const loginSchema = z.object({
   password: z.string().min(1).max(128),
 });
 
+const invoiceItemSchema = z.object({
+  name: z.string().trim().min(1).max(160),
+  quantity: z.number().int().min(1).max(100000),
+  unitPrice: z.number().finite().positive().max(9999999999.99)
+    .refine((value) => Math.abs(value * 100 - Math.round(value * 100)) < 0.000001, "Item prices can have at most two decimal places."),
+});
+
 const invoiceSchema = z.object({
   customerName: z.string().trim().min(1).max(160),
-  amount: z.number().finite().positive().max(999999999),
+  items: z.array(invoiceItemSchema).min(1).max(100),
   method: z.enum(["UPI", "CARD", "CASH", "BANK"]).default("UPI"),
 });
 
@@ -109,17 +116,27 @@ function isPostgresError(error: unknown, code: string): boolean {
     (error as { code?: string }).code === code;
 }
 
-function invoiceResponse(row: {
-  invoice_number: string | number;
+type InvoiceItemResponse = {
+  name: string;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+};
+
+type InvoiceRow = {
+  id: string;
+  invoice_code: string;
   customer_name: string;
   amount: string | number;
   payment_method: string;
   status: string;
   created_at: Date;
-}) {
+};
+
+function invoiceResponse(row: InvoiceRow, items: InvoiceItemResponse[] = []) {
   const initials = row.customer_name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
   return {
-    id: `INV-${String(row.invoice_number).padStart(4, "0")}`,
+    id: row.invoice_code,
     customer: row.customer_name,
     initials,
     date: new Intl.DateTimeFormat("en-IN", {
@@ -130,6 +147,7 @@ function invoiceResponse(row: {
     method: row.payment_method,
     status: row.status[0] + row.status.slice(1).toLowerCase(),
     color: "mint",
+    items,
   };
 }
 
@@ -304,15 +322,42 @@ api.get("/dashboard/summary", requireShopkeeper, async (request, response) => {
 
 api.get("/invoices", requireShopkeeper, async (request, response) => {
   const { shopId } = requireAuthContext(request);
-  const result = await pool.query(
-    `SELECT invoice_number, customer_name, amount, payment_method, status, created_at
+  const result = await pool.query<InvoiceRow>(
+    `SELECT id, invoice_code, customer_name, amount, payment_method, status, created_at
      FROM invoices
      WHERE shop_id = $1
      ORDER BY created_at DESC
      LIMIT 200`,
     [shopId],
   );
-  response.json(result.rows.map(invoiceResponse));
+  const invoiceIds = result.rows.map((row) => row.id);
+  const items = invoiceIds.length
+    ? await pool.query<{
+      invoice_id: string;
+      name: string;
+      quantity: number;
+      unit_price: string;
+      line_total: string;
+    }>(
+      `SELECT invoice_id, name, quantity, unit_price::text AS unit_price, line_total::text AS line_total
+       FROM invoice_items
+       WHERE shop_id = $1 AND invoice_id = ANY($2::uuid[])
+       ORDER BY invoice_id, sort_order`,
+      [shopId, invoiceIds],
+    )
+    : { rows: [] };
+  const itemsByInvoice = new Map<string, InvoiceItemResponse[]>();
+  for (const item of items.rows) {
+    const invoiceItems = itemsByInvoice.get(item.invoice_id) ?? [];
+    invoiceItems.push({
+      name: item.name,
+      quantity: Number(item.quantity),
+      unitPrice: Number(item.unit_price),
+      lineTotal: Number(item.line_total),
+    });
+    itemsByInvoice.set(item.invoice_id, invoiceItems);
+  }
+  response.json(result.rows.map((row) => invoiceResponse(row, itemsByInvoice.get(row.id) ?? [])));
 });
 
 api.post("/invoices", requireShopkeeper, async (request, response) => {
@@ -323,7 +368,23 @@ api.post("/invoices", requireShopkeeper, async (request, response) => {
   }
 
   const auth = requireAuthContext(request);
-  const { customerName, amount, method } = parsed.data;
+  const { customerName, method } = parsed.data;
+  const invoiceItems = parsed.data.items.map((item) => {
+    const unitPriceCents = Math.round(item.unitPrice * 100);
+    return {
+      name: item.name,
+      quantity: item.quantity,
+      unitPriceCents,
+      unitPrice: (unitPriceCents / 100).toFixed(2),
+      lineTotal: unitPriceCents * item.quantity / 100,
+    };
+  });
+  const totalCents = invoiceItems.reduce((total, item) => total + item.unitPriceCents * item.quantity, 0);
+  if (!Number.isSafeInteger(totalCents) || totalCents < 1 || totalCents > 999999999999) {
+    response.status(400).json({ error: "The invoice total is outside the supported range." });
+    return;
+  }
+  const amount = (totalCents / 100).toFixed(2);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -334,17 +395,39 @@ api.post("/invoices", requireShopkeeper, async (request, response) => {
        RETURNING id`,
       [randomUUID(), auth.shopId, customerName, customerName.toLowerCase()],
     );
-    const result = await client.query(
+    const invoiceId = randomUUID();
+    const invoiceCode = `INV-${randomBytes(10).toString("hex").toUpperCase()}`;
+    const result = await client.query<InvoiceRow>(
       `INSERT INTO invoices
-         (id, shop_id, customer_id, customer_name, amount, payment_method, status, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, 'PENDING', $7)
-       RETURNING invoice_number, customer_name, amount, payment_method, status, created_at`,
-      [randomUUID(), auth.shopId, customer.rows[0].id, customerName, amount, method, auth.userId],
+         (id, invoice_code, shop_id, customer_id, customer_name, amount, payment_method, status, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING', $8)
+       RETURNING id, invoice_code, customer_name, amount, payment_method, status, created_at`,
+      [invoiceId, invoiceCode, auth.shopId, customer.rows[0].id, customerName, amount, method, auth.userId],
+    );
+    const lineParameters: (string | number)[] = [];
+    const lineValues = invoiceItems.map((item, index) => {
+      const offset = index * 7;
+      lineParameters.push(randomUUID(), invoiceId, auth.shopId, index, item.name, item.quantity, item.unitPrice);
+      return `($${offset + 1}, $${offset + 2}, $${offset + 3}, $${offset + 4}, $${offset + 5}, $${offset + 6}, $${offset + 7})`;
+    });
+    await client.query(
+      `INSERT INTO invoice_items (id, invoice_id, shop_id, sort_order, name, quantity, unit_price)
+       VALUES ${lineValues.join(", ")}`,
+      lineParameters,
     );
     await client.query("COMMIT");
-    response.status(201).json(invoiceResponse(result.rows[0]));
+    response.status(201).json(invoiceResponse(result.rows[0], invoiceItems.map((item) => ({
+      name: item.name,
+      quantity: item.quantity,
+      unitPrice: item.unitPriceCents / 100,
+      lineTotal: item.lineTotal,
+    }))));
   } catch (error) {
     await client.query("ROLLBACK");
+    if (isPostgresError(error, "23505")) {
+      response.status(409).json({ error: "Could not assign a unique invoice number. Please try again." });
+      return;
+    }
     throw error;
   } finally {
     client.release();

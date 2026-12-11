@@ -15,6 +15,20 @@ export type InvoiceRecord = {
   method: PaymentMethod;
   status: "Paid" | "Pending" | "Overdue";
   color: string;
+  items: InvoiceLineItem[];
+};
+
+export type InvoiceLineItem = {
+  name: string;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+};
+
+export type InvoiceItemInput = {
+  name: string;
+  quantity: number;
+  unitPrice: number;
 };
 
 export type PaymentMethod = "UPI" | "CARD" | "CASH" | "BANK";
@@ -109,7 +123,7 @@ export const api = {
   me: () => request<{ user: SessionUser }>("/auth/me"),
   summary: () => request<DashboardSummary>("/dashboard/summary"),
   invoices: () => request<InvoiceRecord[]>("/invoices"),
-  createInvoice: (input: { customerName: string; amount: number; method: PaymentMethod }) =>
+  createInvoice: (input: { customerName: string; items: InvoiceItemInput[]; method: PaymentMethod }) =>
     request<InvoiceRecord>("/invoices", {
       method: "POST",
       body: JSON.stringify(input),

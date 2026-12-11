@@ -31,16 +31,19 @@ import {
   ShieldCheck,
   ShoppingBag,
   Sparkles,
+  Trash2,
   UsersRound,
   UserPlus,
   Wallet,
   X,
 } from "lucide-react";
 import { api, ApiError, type CustomerRecord, type DashboardSummary, type InvoiceRecord, type PaymentMethod, type ProductRecord, type SessionUser } from "./api";
+import { downloadInvoicePdf } from "./invoicePdf";
 
 type Role = "admin" | "shopkeeper";
 type AuthMode = "choose" | "signin" | "register";
 type Page = "Overview" | "Invoices" | "Products" | "Customers" | "Team" | "Reports";
+type InvoiceDraftItem = { id: number; name: string; quantity: string; unitPrice: string };
 
 const emptyDashboardSummary: DashboardSummary = {
   salesToday: 0,
@@ -86,6 +89,14 @@ const currency = (amount: number) =>
     maximumFractionDigits: 0,
   }).format(amount);
 
+const preciseCurrency = (amount: number) =>
+  new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(amount);
+
 const compactCurrency = (amount: number) => {
   if (amount >= 10000000) return `₹${(amount / 10000000).toFixed(1)}Cr`;
   if (amount >= 100000) return `₹${(amount / 100000).toFixed(1)}L`;
@@ -115,7 +126,7 @@ function App() {
   const [savingInvoice, setSavingInvoice] = useState(false);
   const [savingProduct, setSavingProduct] = useState(false);
   const [customerName, setCustomerName] = useState("");
-  const [invoiceAmount, setInvoiceAmount] = useState("");
+  const [invoiceItems, setInvoiceItems] = useState<InvoiceDraftItem[]>([{ id: 0, name: "", quantity: "1", unitPrice: "" }]);
   const [invoiceMethod, setInvoiceMethod] = useState<PaymentMethod>("UPI");
   const [productName, setProductName] = useState("");
   const [productCategory, setProductCategory] = useState("");
@@ -123,6 +134,7 @@ function App() {
   const [productStock, setProductStock] = useState("0");
   const [productPrice, setProductPrice] = useState("");
   const dataRequestId = useRef(0);
+  const nextInvoiceItemId = useRef(1);
   const nav = role === "admin" ? adminNav : shopkeeperNav;
   const person = role === "admin"
     ? { name: "Alex Morgan", title: "Store owner", initials: "AM" }
@@ -141,6 +153,12 @@ function App() {
         .includes(query),
     );
   }, [invoices, search]);
+  const invoiceTotalCents = invoiceItems.reduce((total, item) => {
+    const price = Number(item.unitPrice);
+    const quantity = Number(item.quantity);
+    if (!Number.isFinite(price) || price <= 0 || !Number.isInteger(quantity) || quantity < 1) return total;
+    return total + Math.round(price * 100) * quantity;
+  }, 0);
 
   function showToast(message: string) {
     setToast(message);
@@ -202,14 +220,27 @@ function App() {
 
   async function createInvoice(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const amount = Number(invoiceAmount);
-    if (!customerName.trim() || !Number.isFinite(amount) || amount <= 0) return;
+    const items = invoiceItems.map((item) => ({
+      name: item.name.trim(),
+      quantity: Number(item.quantity),
+      unitPrice: Number(item.unitPrice),
+    }));
+    if (!customerName.trim() || items.some((item) =>
+      !item.name || !Number.isInteger(item.quantity) || item.quantity < 1 ||
+      !Number.isFinite(item.unitPrice) || item.unitPrice <= 0 ||
+      Math.abs(item.unitPrice * 100 - Math.round(item.unitPrice * 100)) >= 0.000001,
+    )) return;
+    if (!Number.isSafeInteger(invoiceTotalCents) || invoiceTotalCents > 999999999999) {
+      setDataError("The invoice total is outside the supported range.");
+      return;
+    }
     setSavingInvoice(true);
     try {
-      await api.createInvoice({ customerName: customerName.trim(), amount, method: invoiceMethod });
+      await api.createInvoice({ customerName: customerName.trim(), items, method: invoiceMethod });
       setInvoiceOpen(false);
       setCustomerName("");
-      setInvoiceAmount("");
+      setInvoiceItems([{ id: 0, name: "", quantity: "1", unitPrice: "" }]);
+      nextInvoiceItemId.current = 1;
       setInvoiceMethod("UPI");
       setPage("Invoices");
       await loadShopData();
@@ -218,6 +249,27 @@ function App() {
       setDataError(error instanceof Error ? error.message : "Could not save the invoice.");
     } finally {
       setSavingInvoice(false);
+    }
+  }
+
+  function addInvoiceItem(): void {
+    setInvoiceItems((items) => [...items, { id: nextInvoiceItemId.current++, name: "", quantity: "1", unitPrice: "" }]);
+  }
+
+  function updateInvoiceItem(id: number, patch: Partial<Omit<InvoiceDraftItem, "id">>): void {
+    setInvoiceItems((items) => items.map((item) => item.id === id ? { ...item, ...patch } : item));
+  }
+
+  function removeInvoiceItem(id: number): void {
+    setInvoiceItems((items) => items.length > 1 ? items.filter((item) => item.id !== id) : items);
+  }
+
+  async function downloadInvoice(invoice: InvoiceRecord): Promise<void> {
+    try {
+      await downloadInvoicePdf(invoice, storeName);
+      showToast("Invoice PDF downloaded.");
+    } catch (error) {
+      showToast(error instanceof Error ? `Could not create PDF: ${error.message}` : "Could not create the invoice PDF.");
     }
   }
 
@@ -408,7 +460,7 @@ function App() {
           {page === "Overview" && (
             <Overview invoices={invoices} products={products} summary={summary} onOpenInvoices={() => setPage("Invoices")} onManageStock={() => setPage("Products")} onChangePeriod={() => showToast("Showing this week from PostgreSQL.")} />
           )}
-          {page === "Invoices" && <InvoicesPage invoices={filteredInvoices} search={search} />}
+          {page === "Invoices" && <InvoicesPage invoices={filteredInvoices} search={search} onDownload={downloadInvoice} />}
           {page === "Products" && <ProductsPage products={products} search={search} />}
           {page === "Customers" && <CustomersPage customers={customers} search={search} />}
           {page === "Team" && role === "admin" && <TeamPage search={search} />}
@@ -422,7 +474,7 @@ function App() {
 
       {invoiceOpen && (
         <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setInvoiceOpen(false); }}>
-          <form className="invoice-modal" onSubmit={createInvoice}>
+          <form className="invoice-modal invoice-modal-wide" onSubmit={createInvoice}>
             <div className="modal-heading">
               <div className="modal-icon"><FileText size={20} /></div>
               <button type="button" className="icon-button" aria-label="Close" onClick={() => setInvoiceOpen(false)}><X size={19} /></button>
@@ -431,8 +483,23 @@ function App() {
             <p>Start a sale and keep your books up to date.</p>
             <label className="field-label" htmlFor="customer-name">Customer name</label>
             <input id="customer-name" className="form-input" placeholder="e.g. Jamie Lee" value={customerName} onChange={(event) => setCustomerName(event.target.value)} required autoFocus />
-            <label className="field-label" htmlFor="invoice-amount">Total amount</label>
-            <div className="amount-input"><span>₹</span>            <input id="invoice-amount" type="number" min="0.01" step="0.01" placeholder="0.00" value={invoiceAmount} onChange={(event) => setInvoiceAmount(event.target.value)} required /></div>
+            <div className="invoice-items">
+              <div className="invoice-item-grid invoice-items-heading" aria-hidden="true"><span>ITEM</span><span>QTY</span><span>PRICE</span><span>TOTAL</span><span /></div>
+              {invoiceItems.map((item, index) => {
+                const itemTotal = Math.round((Number(item.unitPrice) || 0) * 100) * (Number(item.quantity) || 0) / 100;
+                return <div className="invoice-item-grid invoice-item-row" key={item.id}>
+                  <input className="form-input" aria-label={`Item ${index + 1} name`} placeholder="Item name" value={item.name} onChange={(event) => updateInvoiceItem(item.id, { name: event.target.value })} maxLength={160} required />
+                  <input className="form-input invoice-quantity" aria-label={`Item ${index + 1} quantity`} type="number" min="1" max="100000" step="1" value={item.quantity} onChange={(event) => updateInvoiceItem(item.id, { quantity: event.target.value })} required />
+                  <div className="amount-input invoice-item-price"><span>₹</span><input aria-label={`Item ${index + 1} price`} type="number" min="0.01" max="9999999999.99" step="0.01" placeholder="0.00" value={item.unitPrice} onChange={(event) => updateInvoiceItem(item.id, { unitPrice: event.target.value })} required /></div>
+                  <strong className="invoice-line-total">{preciseCurrency(itemTotal)}</strong>
+                  <button type="button" className="row-menu invoice-remove" aria-label={`Remove item ${index + 1}`} onClick={() => removeInvoiceItem(item.id)} disabled={invoiceItems.length === 1}><Trash2 size={15} /></button>
+                </div>;
+              })}
+              <div className="invoice-items-footer">
+                <button type="button" className="text-button" onClick={addInvoiceItem}><Plus size={14} /> Add item</button>
+                <div className="invoice-total"><span>Total</span><strong>{preciseCurrency(invoiceTotalCents / 100)}</strong></div>
+              </div>
+            </div>
             <label className="field-label" htmlFor="invoice-method">Payment method</label>
             <select id="invoice-method" className="form-input" value={invoiceMethod} onChange={(event) => {
               const method = event.target.value;
@@ -749,7 +816,19 @@ function Overview({
   );
 }
 
-function InvoiceTable({ invoices, compact = false, emptyMessage = "No invoices yet", emptyHelp = "Create an invoice to see it here." }: { invoices: InvoiceRecord[]; compact?: boolean; emptyMessage?: string; emptyHelp?: string }) {
+function InvoiceTable({
+  invoices,
+  compact = false,
+  emptyMessage = "No invoices yet",
+  emptyHelp = "Create an invoice to see it here.",
+  onDownload,
+}: {
+  invoices: InvoiceRecord[];
+  compact?: boolean;
+  emptyMessage?: string;
+  emptyHelp?: string;
+  onDownload?: (invoice: InvoiceRecord) => void;
+}) {
   if (invoices.length === 0) return <div className="empty-state"><FileText size={22} /><strong>{emptyMessage}</strong><span>{emptyHelp}</span></div>;
   return (
     <div className={`table-scroll ${compact ? "table-compact" : ""}`}>
@@ -763,7 +842,10 @@ function InvoiceTable({ invoices, compact = false, emptyMessage = "No invoices y
               <td className="muted-cell">{invoice.date}</td>
               <td className="amount-cell">{currency(invoice.amount)}</td>
               <td><span className={`status status-${invoice.status.toLowerCase()}`}><i />{invoice.status}</span></td>
-              <td><button className="row-menu" aria-label={`More options for ${invoice.id}`}><MoreHorizontal size={18} /></button></td>
+              <td>{onDownload
+                ? <button className="row-menu" aria-label={`Download PDF for ${invoice.id}`} title="Download invoice PDF" onClick={() => void onDownload(invoice)}><Download size={15} /></button>
+                : <button className="row-menu" aria-label={`More options for ${invoice.id}`}><MoreHorizontal size={18} /></button>}
+              </td>
             </tr>
           ))}
         </tbody>
@@ -772,10 +854,10 @@ function InvoiceTable({ invoices, compact = false, emptyMessage = "No invoices y
   );
 }
 
-function InvoicesPage({ invoices, search }: { invoices: InvoiceRecord[]; search: string }) {
+function InvoicesPage({ invoices, search, onDownload }: { invoices: InvoiceRecord[]; search: string; onDownload: (invoice: InvoiceRecord) => void }) {
   return <section className="panel full-panel list-panel">
-    <div className="list-toolbar"><div><span className="result-count">{invoices.length} invoices</span><span className="list-caption"> · Latest 200 invoices</span></div><button className="button button-secondary button-small" onClick={() => window.print()}><Download size={14} /> Download</button></div>
-    <InvoiceTable invoices={invoices} emptyMessage={search ? "No invoices found" : "No invoices yet"} emptyHelp={search ? "Try a different search." : "Create an invoice to see it here."} />
+    <div className="list-toolbar"><div><span className="result-count">{invoices.length} invoices</span><span className="list-caption"> · Latest 200 invoices · Select the download icon to save a PDF</span></div></div>
+    <InvoiceTable invoices={invoices} onDownload={onDownload} emptyMessage={search ? "No invoices found" : "No invoices yet"} emptyHelp={search ? "Try a different search." : "Create an invoice to see it here."} />
   </section>;
 }
 

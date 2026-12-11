@@ -19,7 +19,9 @@ The browser never connects directly to the database. Shopkeepers register an acc
 - Shopkeeper registration and sign-in
 - Shop-scoped invoice, product, and customer data
 - Dashboard metrics and sales history from PostgreSQL
-- New invoice creation with UPI, card, cash, or bank payment method
+- Itemized invoices with automatic totals and random invoice numbers
+- Downloadable invoice PDFs branded with the shop name
+- UPI, card, cash, or bank payment method
 - Product creation and stock tracking
 - PostgreSQL schema migrations
 
@@ -58,7 +60,7 @@ You can use a PostgreSQL provider with a free development tier (for example, [Ne
 1. Create a PostgreSQL database with the provider.
 2. Set `DATABASE_URL` in `.env` to the provider's connection string (including `sslmode=require` if the provider requires it).
 3. Set a private `JWT_SECRET` of at least 32 characters.
-4. Run `npm install`, `npm run db:migrate`, and `npm run dev:all`.
+4. Run `npm install`, `npm run db:migrate`, and `npm run dev:all`. Migrations add the invoice line-item table and random invoice codes without deleting existing invoices.
 
 Do not start the local `db` container when using a hosted database.
 
@@ -81,6 +83,7 @@ The local database uses a named Docker volume, so its data remains when the cont
 src/                  React UI and API client
 backend/src/           Express API, authentication, and database connection
 backend/migrations/    PostgreSQL schema migrations
+src/invoicePdf.ts      Branded invoice PDF generation
 docker-compose.yml     Local PostgreSQL service
 .env.example           Local configuration template
 create_myapp_presentation.py
