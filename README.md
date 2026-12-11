@@ -114,6 +114,17 @@ cd mtb
 
 The application source code and local setup instructions will be added as development begins.
 
+## Project Presentation
+
+Generate the editable product and AWS architecture deck with Python:
+
+```bash
+python -m pip install -r requirements.txt
+python create_myapp_presentation.py
+```
+
+This creates `myapp_architecture.pptx` in the project directory. The deck presents the AWS design as planned, not as a deployed architecture.
+
 ## Environment Variables
 
 Create the appropriate environment files only after the application modules are added. A typical production configuration will include:
