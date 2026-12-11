@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -13,7 +13,6 @@ import {
   ChevronDown,
   CircleDollarSign,
   Clock3,
-  CreditCard,
   Download,
   Eye,
   EyeOff,
@@ -37,45 +36,26 @@ import {
   Wallet,
   X,
 } from "lucide-react";
+import { api, ApiError, type CustomerRecord, type DashboardSummary, type InvoiceRecord, type PaymentMethod, type ProductRecord, type SessionUser } from "./api";
 
 type Role = "admin" | "shopkeeper";
 type AuthMode = "choose" | "signin" | "register";
-type DemoAccount = { name: string; shop: string; email: string };
 type Page = "Overview" | "Invoices" | "Products" | "Customers" | "Team" | "Reports";
-type InvoiceStatus = "Paid" | "Pending" | "Overdue";
 
-type Invoice = {
-  id: string;
-  customer: string;
-  initials: string;
-  date: string;
-  amount: number;
-  method: string;
-  status: InvoiceStatus;
-  color: string;
+const emptyDashboardSummary: DashboardSummary = {
+  salesToday: 0,
+  invoicesToday: 0,
+  averageToday: 0,
+  paymentsDue: 0,
+  pendingCount: 0,
+  lowStockCount: 0,
+  salesTrend: [],
+  paymentMethods: [],
 };
 
-const initialInvoices: Invoice[] = [
-  { id: "INV-1048", customer: "Aarav Sharma", initials: "AS", date: "Today, 10:42 AM", amount: 4280, method: "UPI", status: "Paid", color: "lavender" },
-  { id: "INV-1047", customer: "Meera Nair", initials: "MN", date: "Today, 10:18 AM", amount: 1850, method: "Card", status: "Paid", color: "peach" },
-  { id: "INV-1046", customer: "Rohan Mehta", initials: "RM", date: "Today, 9:56 AM", amount: 6320, method: "Cash", status: "Pending", color: "mint" },
-  { id: "INV-1045", customer: "Ananya Iyer", initials: "AI", date: "Today, 9:21 AM", amount: 2760, method: "UPI", status: "Paid", color: "blue" },
-  { id: "INV-1044", customer: "Kabir Singh", initials: "KS", date: "Yesterday", amount: 9450, method: "Bank", status: "Overdue", color: "yellow" },
-];
-
-const products = [
-  { name: "Everyday tote bag", category: "Accessories", sku: "ACC-104", stock: 4, price: 1299, color: "product-lilac", icon: "👜" },
-  { name: "Ceramic coffee mug", category: "Home & living", sku: "HOM-028", stock: 7, price: 549, color: "product-peach", icon: "☕" },
-  { name: "Linen notebook", category: "Stationery", sku: "STA-031", stock: 3, price: 399, color: "product-sage", icon: "📔" },
-  { name: "Weekend candle", category: "Home & living", sku: "HOM-046", stock: 12, price: 799, color: "product-yellow", icon: "🕯️" },
-];
-
-const customers = [
-  { name: "Aarav Sharma", initials: "AS", orders: 18, spent: 42850, since: "Aug 2024", color: "lavender" },
-  { name: "Meera Nair", initials: "MN", orders: 12, spent: 21640, since: "Oct 2024", color: "peach" },
-  { name: "Rohan Mehta", initials: "RM", orders: 9, spent: 18720, since: "Jan 2025", color: "mint" },
-  { name: "Ananya Iyer", initials: "AI", orders: 7, spent: 15380, since: "Feb 2025", color: "blue" },
-];
+function isPaymentMethod(value: string): value is PaymentMethod {
+  return value === "UPI" || value === "CARD" || value === "CASH" || value === "BANK";
+}
 
 const team = [
   { name: "Alex Morgan", initials: "AM", role: "Store owner", email: "alex@littleandco.in", status: "Active", color: "lavender" },
@@ -106,21 +86,43 @@ const currency = (amount: number) =>
     maximumFractionDigits: 0,
   }).format(amount);
 
+const compactCurrency = (amount: number) => {
+  if (amount >= 10000000) return `₹${(amount / 10000000).toFixed(1)}Cr`;
+  if (amount >= 100000) return `₹${(amount / 100000).toFixed(1)}L`;
+  if (amount >= 1000) return `₹${(amount / 1000).toFixed(1)}k`;
+  return `₹${Math.round(amount)}`;
+};
+
 function App() {
   const [signedIn, setSignedIn] = useState(false);
   const [role, setRole] = useState<Role>("shopkeeper");
   const [authMode, setAuthMode] = useState<AuthMode>("choose");
-  const [profileName, setProfileName] = useState("Sam Patel");
-  const [storeName, setStoreName] = useState("Little & Co.");
-  const [demoAccounts, setDemoAccounts] = useState<DemoAccount[]>([]);
+  const [profileName, setProfileName] = useState("");
+  const [storeName, setStoreName] = useState("");
   const [page, setPage] = useState<Page>("Overview");
-  const [invoices, setInvoices] = useState(initialInvoices);
+  const [invoices, setInvoices] = useState<InvoiceRecord[]>([]);
+  const [products, setProducts] = useState<ProductRecord[]>([]);
+  const [customers, setCustomers] = useState<CustomerRecord[]>([]);
+  const [summary, setSummary] = useState<DashboardSummary>(emptyDashboardSummary);
   const [search, setSearch] = useState("");
   const [invoiceOpen, setInvoiceOpen] = useState(false);
+  const [productOpen, setProductOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [toast, setToast] = useState("");
+  const [authError, setAuthError] = useState("");
+  const [dataError, setDataError] = useState("");
+  const [dataLoading, setDataLoading] = useState(false);
+  const [savingInvoice, setSavingInvoice] = useState(false);
+  const [savingProduct, setSavingProduct] = useState(false);
   const [customerName, setCustomerName] = useState("");
   const [invoiceAmount, setInvoiceAmount] = useState("");
+  const [invoiceMethod, setInvoiceMethod] = useState<PaymentMethod>("UPI");
+  const [productName, setProductName] = useState("");
+  const [productCategory, setProductCategory] = useState("");
+  const [productSku, setProductSku] = useState("");
+  const [productStock, setProductStock] = useState("0");
+  const [productPrice, setProductPrice] = useState("");
+  const dataRequestId = useRef(0);
   const nav = role === "admin" ? adminNav : shopkeeperNav;
   const person = role === "admin"
     ? { name: "Alex Morgan", title: "Store owner", initials: "AM" }
@@ -145,27 +147,125 @@ function App() {
     window.setTimeout(() => setToast(""), 2800);
   }
 
-  function createInvoice(event: React.FormEvent<HTMLFormElement>) {
+  async function loadShopData(): Promise<void> {
+    const requestId = ++dataRequestId.current;
+    setDataLoading(true);
+    setDataError("");
+    try {
+      const [nextSummary, nextInvoices, nextProducts, nextCustomers] = await Promise.all([
+        api.summary(),
+        api.invoices(),
+        api.products(),
+        api.customers(),
+      ]);
+      if (requestId !== dataRequestId.current) return;
+      setSummary(nextSummary);
+      setInvoices(nextInvoices);
+      setProducts(nextProducts);
+      setCustomers(nextCustomers);
+    } catch (error) {
+      if (requestId !== dataRequestId.current) return;
+      setDataError(error instanceof Error ? error.message : "Could not load shop data.");
+    } finally {
+      if (requestId === dataRequestId.current) setDataLoading(false);
+    }
+  }
+
+  function applySessionUser(user: SessionUser): void {
+    dataRequestId.current += 1;
+    setSummary(emptyDashboardSummary);
+    setInvoices([]);
+    setProducts([]);
+    setCustomers([]);
+    setDataError("");
+    setProfileName(user.name);
+    setStoreName(user.shopName);
+    setRole("shopkeeper");
+    setPage("Overview");
+    setSearch("");
+    setSignedIn(true);
+    void loadShopData();
+  }
+
+  useEffect(() => {
+    let active = true;
+    api.me().then(({ user }) => {
+      if (active) applySessionUser(user);
+    }).catch((error: unknown) => {
+      if (!active || (error instanceof ApiError && error.status === 401)) return;
+      setAuthError(error instanceof Error ? error.message : "Could not check the current session.");
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function createInvoice(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const amount = Number(invoiceAmount);
     if (!customerName.trim() || !Number.isFinite(amount) || amount <= 0) return;
-    const initials = customerName.trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
-    const created: Invoice = {
-      id: `INV-${1049 + invoices.length - initialInvoices.length}`,
-      customer: customerName.trim(),
-      initials,
-      date: "Just now",
-      amount,
-      method: "UPI",
-      status: "Pending",
-      color: "mint",
-    };
-    setInvoices((current) => [created, ...current]);
-    setInvoiceOpen(false);
-    setCustomerName("");
-    setInvoiceAmount("");
-    setPage("Invoices");
-    showToast("Invoice created — ready to collect payment.");
+    setSavingInvoice(true);
+    try {
+      await api.createInvoice({ customerName: customerName.trim(), amount, method: invoiceMethod });
+      setInvoiceOpen(false);
+      setCustomerName("");
+      setInvoiceAmount("");
+      setInvoiceMethod("UPI");
+      setPage("Invoices");
+      await loadShopData();
+      showToast("Invoice saved.");
+    } catch (error) {
+      setDataError(error instanceof Error ? error.message : "Could not save the invoice.");
+    } finally {
+      setSavingInvoice(false);
+    }
+  }
+
+  async function createProduct(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const stock = Number(productStock);
+    const price = Number(productPrice);
+    if (!productName.trim() || !productCategory.trim() || !Number.isInteger(stock) || stock < 0 || !Number.isFinite(price) || price <= 0) return;
+    setSavingProduct(true);
+    try {
+      await api.createProduct({
+        name: productName.trim(),
+        category: productCategory.trim(),
+        sku: productSku.trim(),
+        stock,
+        price,
+      });
+      setProductOpen(false);
+      setProductName("");
+      setProductCategory("");
+      setProductSku("");
+      setProductStock("0");
+      setProductPrice("");
+      await loadShopData();
+      showToast("Product saved.");
+    } catch (error) {
+      setDataError(error instanceof Error ? error.message : "Could not save the product.");
+    } finally {
+      setSavingProduct(false);
+    }
+  }
+
+  async function signOut(): Promise<void> {
+    try {
+      await api.logout();
+      dataRequestId.current += 1;
+      setSignedIn(false);
+      setAuthMode("choose");
+      setPage("Overview");
+      setSummary(emptyDashboardSummary);
+      setInvoices([]);
+      setProducts([]);
+      setCustomers([]);
+      setDataLoading(false);
+      setDataError("");
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Could not sign out.");
+    }
   }
 
   const pageTitle: Record<Page, string> = {
@@ -182,29 +282,25 @@ function App() {
     return (
       <LoginScreen
         mode={authMode}
-        onModeChange={setAuthMode}
-        onSignIn={(email) => {
-          const account = demoAccounts.find((item) => item.email.toLowerCase() === email.toLowerCase());
-          if (account) {
-            setProfileName(account.name);
-            setStoreName(account.shop);
-          }
-          setRole("shopkeeper");
-          setPage("Overview");
-          setSearch("");
-          setSignedIn(true);
+        authError={authError}
+        onModeChange={(mode) => {
+          setAuthError("");
+          setAuthMode(mode);
         }}
-        onRegister={(name, shop, email) => {
-          setDemoAccounts((accounts) => [
-            ...accounts.filter((account) => account.email.toLowerCase() !== email.toLowerCase()),
-            { name, shop, email },
-          ]);
-          setProfileName(name);
-          setStoreName(shop);
-          setRole("shopkeeper");
-          setPage("Overview");
-          setSearch("");
-          setSignedIn(true);
+        onSignIn={async (email, password) => {
+          const { user } = await api.login({ email, password });
+          setAuthError("");
+          applySessionUser(user);
+        }}
+        onRegister={async (name, shop, email, password) => {
+          const { user } = await api.register({
+            fullName: name,
+            shopName: shop,
+            email,
+            password,
+          });
+          setAuthError("");
+          applySessionUser(user);
         }}
       />
     );
@@ -220,7 +316,7 @@ function App() {
           <button className="icon-button sidebar-close" aria-label="Close menu" onClick={() => setMobileNavOpen(false)}><X size={19} /></button>
         </div>
         <div className="store-switcher">
-          <div className="store-avatar">l<span>&</span></div>
+          <div className="store-avatar">{storeName.trim().slice(0, 1).toUpperCase() || "S"}</div>
           <div className="store-copy"><strong>{storeName}</strong><span>Shopkeeper workspace</span></div>
           <ChevronDown size={15} className="store-chevron" />
         </div>
@@ -235,7 +331,6 @@ function App() {
                   onClick={() => { setPage(label); setSearch(""); setMobileNavOpen(false); }}
                 >
                   <Icon size={18} strokeWidth={1.8} /><span>{label}</span>
-                  {label === "Invoices" && <span className="nav-count">8</span>}
                 </button>
               ))}
             </div>
@@ -251,7 +346,7 @@ function App() {
           <div className="profile">
             <div className="avatar avatar-lavender">{person.initials}</div>
             <div className="profile-copy"><strong>{person.name}</strong><span>{person.title}</span></div>
-            <button className="icon-button profile-menu" aria-label="Sign out" title="Sign out" onClick={() => { setPage("Overview"); setMobileNavOpen(false); setAuthMode("choose"); setSignedIn(false); }}><LogOut size={17} /></button>
+            <button className="icon-button profile-menu" aria-label="Sign out" title="Sign out" onClick={() => { setMobileNavOpen(false); void signOut(); }}><LogOut size={17} /></button>
           </div>
         </div>
       </aside>
@@ -275,7 +370,7 @@ function App() {
             <div className={`access-badge access-${role}`}>
               <ShieldCheck size={14} />
               <span>{role === "admin" ? "ADMIN" : "SHOPKEEPER"}</span>
-              <span className="badge-demo">DEMO</span>
+              <span className="badge-demo">LIVE DATA</span>
             </div>
           </div>
         </header>
@@ -294,6 +389,9 @@ function App() {
               {page === "Products" && role === "admin" && (
                 <button className="button button-primary" onClick={() => showToast("Product form will be connected soon.")}><Plus size={17} /> Add product</button>
               )}
+              {page === "Products" && role === "shopkeeper" && (
+                <button className="button button-primary" onClick={() => setProductOpen(true)}><Plus size={17} /> Add product</button>
+              )}
               {page === "Team" && role === "admin" && (
                 <button className="button button-primary" onClick={() => showToast("Team invites will be connected soon.")}><Plus size={17} /> Invite member</button>
               )}
@@ -304,16 +402,19 @@ function App() {
             </div>
           </div>
 
+          {dataLoading && <div className="data-notice" role="status">Loading your shop data…</div>}
+          {dataError && <div className="data-error" role="alert"><span>{dataError}</span><button onClick={() => void loadShopData()}>Retry</button></div>}
+
           {page === "Overview" && (
-            <Overview role={role} invoices={invoices} onOpenInvoices={() => setPage("Invoices")} onManageStock={() => showToast("Stock management is coming soon.")} onChangePeriod={() => showToast("Showing this week's activity.")} />
+            <Overview invoices={invoices} products={products} summary={summary} onOpenInvoices={() => setPage("Invoices")} onManageStock={() => setPage("Products")} onChangePeriod={() => showToast("Showing this week from PostgreSQL.")} />
           )}
           {page === "Invoices" && <InvoicesPage invoices={filteredInvoices} search={search} />}
-          {page === "Products" && <ProductsPage search={search} />}
-          {page === "Customers" && <CustomersPage search={search} />}
+          {page === "Products" && <ProductsPage products={products} search={search} />}
+          {page === "Customers" && <CustomersPage customers={customers} search={search} />}
           {page === "Team" && role === "admin" && <TeamPage search={search} />}
           {page === "Reports" && role === "admin" && <ReportsPage />}
-          {page === "Team" && role !== "admin" && <Overview role={role} invoices={invoices} onOpenInvoices={() => setPage("Invoices")} onManageStock={() => showToast("Stock management is coming soon.")} onChangePeriod={() => showToast("Showing this week's activity.")} />}
-          {page === "Reports" && role !== "admin" && <Overview role={role} invoices={invoices} onOpenInvoices={() => setPage("Invoices")} onManageStock={() => showToast("Stock management is coming soon.")} onChangePeriod={() => showToast("Showing this week's activity.")} />}
+          {page === "Team" && role !== "admin" && <Overview invoices={invoices} products={products} summary={summary} onOpenInvoices={() => setPage("Invoices")} onManageStock={() => setPage("Products")} onChangePeriod={() => showToast("Showing this week from PostgreSQL.")} />}
+          {page === "Reports" && role !== "admin" && <Overview invoices={invoices} products={products} summary={summary} onOpenInvoices={() => setPage("Invoices")} onManageStock={() => setPage("Products")} onChangePeriod={() => showToast("Showing this week from PostgreSQL.")} />}
 
           <footer className="page-footer"><span>Made for the little things that make your shop.</span><span>Need a hand? <button onClick={() => showToast("Support is coming soon.")}>Talk to us <ArrowRight size={12} /></button></span></footer>
         </div>
@@ -331,9 +432,41 @@ function App() {
             <label className="field-label" htmlFor="customer-name">Customer name</label>
             <input id="customer-name" className="form-input" placeholder="e.g. Jamie Lee" value={customerName} onChange={(event) => setCustomerName(event.target.value)} required autoFocus />
             <label className="field-label" htmlFor="invoice-amount">Total amount</label>
-            <div className="amount-input"><span>₹</span><input id="invoice-amount" type="number" min="1" step="1" placeholder="0.00" value={invoiceAmount} onChange={(event) => setInvoiceAmount(event.target.value)} required /></div>
-            <div className="modal-note"><CreditCard size={15} /> Payment method can be added after creating the invoice.</div>
-            <button className="button button-primary modal-submit" type="submit"><Plus size={16} /> Create invoice</button>
+            <div className="amount-input"><span>₹</span>            <input id="invoice-amount" type="number" min="0.01" step="0.01" placeholder="0.00" value={invoiceAmount} onChange={(event) => setInvoiceAmount(event.target.value)} required /></div>
+            <label className="field-label" htmlFor="invoice-method">Payment method</label>
+            <select id="invoice-method" className="form-input" value={invoiceMethod} onChange={(event) => {
+              const method = event.target.value;
+              if (isPaymentMethod(method)) setInvoiceMethod(method);
+            }}>
+              <option value="UPI">UPI</option>
+              <option value="CARD">Card</option>
+              <option value="CASH">Cash</option>
+              <option value="BANK">Bank transfer</option>
+            </select>
+            <button className="button button-primary modal-submit" type="submit" disabled={savingInvoice}>{savingInvoice ? "Saving…" : <><Plus size={16} /> Create invoice</>}</button>
+          </form>
+        </div>
+      )}
+      {productOpen && (
+        <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setProductOpen(false); }}>
+          <form className="invoice-modal" onSubmit={createProduct}>
+            <div className="modal-heading">
+              <div className="modal-icon"><Boxes size={20} /></div>
+              <button type="button" className="icon-button" aria-label="Close" onClick={() => setProductOpen(false)}><X size={19} /></button>
+            </div>
+            <h2>Add a product</h2>
+            <p>Save product details to your shop inventory.</p>
+            <label className="field-label" htmlFor="product-name">Product name</label>
+            <input id="product-name" className="form-input" value={productName} onChange={(event) => setProductName(event.target.value)} required maxLength={160} />
+            <label className="field-label" htmlFor="product-category">Category</label>
+            <input id="product-category" className="form-input" value={productCategory} onChange={(event) => setProductCategory(event.target.value)} required maxLength={80} />
+            <label className="field-label" htmlFor="product-sku">SKU <span className="optional-label">optional</span></label>
+            <input id="product-sku" className="form-input" value={productSku} onChange={(event) => setProductSku(event.target.value)} maxLength={64} />
+            <div className="product-form-row">
+              <div><label className="field-label" htmlFor="product-stock">Stock</label><input id="product-stock" className="form-input" type="number" min="0" step="1" value={productStock} onChange={(event) => setProductStock(event.target.value)} required /></div>
+              <div><label className="field-label" htmlFor="product-price">Price</label><div className="amount-input"><span>₹</span><input id="product-price" type="number" min="0.01" step="0.01" value={productPrice} onChange={(event) => setProductPrice(event.target.value)} required /></div></div>
+            </div>
+            <button className="button button-primary modal-submit" type="submit" disabled={savingProduct}>{savingProduct ? "Saving…" : <><Plus size={16} /> Save product</>}</button>
           </form>
         </div>
       )}
@@ -344,28 +477,45 @@ function App() {
 
 function LoginScreen({
   mode,
+  authError,
   onModeChange,
   onSignIn,
   onRegister,
 }: {
   mode: AuthMode;
+  authError: string;
   onModeChange: (mode: AuthMode) => void;
-  onSignIn: (email: string) => void;
-  onRegister: (name: string, shop: string, email: string) => void;
+  onSignIn: (email: string, password: string) => Promise<void>;
+  onRegister: (name: string, shop: string, email: string, password: string) => Promise<void>;
 }) {
   const [fullName, setFullName] = useState("");
   const [shopName, setShopName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [formError, setFormError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
-  function submit(event: React.FormEvent<HTMLFormElement>) {
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (mode === "register") {
-      onRegister(fullName.trim(), shopName.trim(), email.trim());
-      return;
+    setFormError("");
+    setSubmitting(true);
+    try {
+      if (mode === "register") {
+        await onRegister(fullName.trim(), shopName.trim(), email.trim(), password);
+      } else {
+        await onSignIn(email.trim(), password);
+      }
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : "The request could not be completed.");
+    } finally {
+      setSubmitting(false);
     }
-    onSignIn(email.trim());
+  }
+
+  function changeMode(nextMode: AuthMode): void {
+    setFormError("");
+    onModeChange(nextMode);
   }
 
   return (
@@ -381,9 +531,9 @@ function LoginScreen({
           <p>Less time juggling numbers.<br />More time doing what you love.</p>
         </div>
         <div className="login-preview-card">
-          <div className="preview-heading"><span className="preview-dot" /> YOUR STORE TODAY <MoreHorizontal size={17} /></div>
+          <div className="preview-heading"><span className="preview-dot" /> SAMPLE DASHBOARD PREVIEW <MoreHorizontal size={17} /></div>
           <div className="preview-sales"><strong>₹ 48,290</strong><span><ArrowUpRight size={13} /> 12.8%</span></div>
-          <span className="preview-caption">A lovely week for Little & Co.</span>
+          <span className="preview-caption">Illustrative sales view</span>
           <div className="preview-chart" aria-hidden="true">{[24, 42, 34, 57, 46, 73, 55, 87, 67, 100, 79, 91].map((height, index) => <i key={index} style={{ height: `${height}%` }} />)}</div>
         </div>
         <div className="login-story-footer"><ShieldCheck size={14} /> Thoughtful tools for independent shops</div>
@@ -405,12 +555,12 @@ function LoginScreen({
 
           {mode === "choose" ? (
             <div className="auth-choice-list">
-              <button type="button" className="auth-choice" onClick={() => onModeChange("register")}>
+              <button type="button" className="auth-choice" onClick={() => changeMode("register")}>
                 <span className="auth-choice-icon"><UserPlus size={19} /></span>
                 <span><strong>I'm new — create an account</strong><small>Register your shop and set up your profile.</small></span>
                 <ArrowRight size={17} />
               </button>
-              <button type="button" className="auth-choice auth-choice-secondary" onClick={() => onModeChange("signin")}>
+              <button type="button" className="auth-choice auth-choice-secondary" onClick={() => changeMode("signin")}>
                 <span className="auth-choice-icon"><LogIn size={19} /></span>
                 <span><strong>I already have an account</strong><small>Sign in to continue to your shop.</small></span>
                 <ArrowRight size={17} />
@@ -418,7 +568,7 @@ function LoginScreen({
             </div>
           ) : (
             <>
-              <button type="button" className="auth-back" onClick={() => onModeChange("choose")}><ArrowLeft size={14} /> Back</button>
+              <button type="button" className="auth-back" onClick={() => changeMode("choose")}><ArrowLeft size={14} /> Back</button>
               <form className="login-form" onSubmit={submit}>
                 {mode === "register" && (
                   <>
@@ -448,12 +598,14 @@ function LoginScreen({
                   <input id="login-password" type={showPassword ? "text" : "password"} autoComplete={mode === "register" ? "new-password" : "current-password"} minLength={mode === "register" ? 8 : undefined} placeholder={mode === "register" ? "Create a password (8+ characters)" : "Enter your password"} value={password} onChange={(event) => setPassword(event.target.value)} required />
                   <button type="button" className="password-toggle" aria-label={showPassword ? "Hide password" : "Show password"} onClick={() => setShowPassword((visible) => !visible)}>{showPassword ? <EyeOff size={17} /> : <Eye size={17} />}</button>
                 </div>
-                <button type="submit" className="button button-primary login-submit">{mode === "register" ? "Create shop account" : "Sign in as Shopkeeper"} <ArrowRight size={16} /></button>
+                <button type="submit" className="button button-primary login-submit" disabled={submitting}>{submitting ? "Please wait…" : mode === "register" ? "Create shop account" : "Sign in as Shopkeeper"} {!submitting && <ArrowRight size={16} />}</button>
               </form>
-              <div className="demo-note"><span className="demo-note-dot" /><p><strong>Demo {mode === "register" ? "registration" : "sign-in"}</strong> — {mode === "register" ? "this creates a temporary sample workspace in this session only." : "any valid email and non-empty password opens the sample shop."} Authentication is not connected.</p></div>
-              <p className="login-help">{mode === "register" ? "Already registered?" : "New to Myapp?"} <button type="button" onClick={() => onModeChange(mode === "register" ? "signin" : "register")}>{mode === "register" ? "Sign in" : "Create an account"}</button></p>
+              <div className="demo-note"><span className="demo-note-dot" /><p>Shop accounts, products and invoices are saved in PostgreSQL.</p></div>
+              <p className="login-help">{mode === "register" ? "Already registered?" : "New to Myapp?"} <button type="button" onClick={() => changeMode(mode === "register" ? "signin" : "register")}>{mode === "register" ? "Sign in" : "Create an account"}</button></p>
             </>
           )}
+          {authError && <p className="auth-error" role="alert">{authError}</p>}
+          {formError && <p className="auth-error" role="alert">{formError}</p>}
         </div>
         <div className="login-legal">© 2026 Myapp <span>·</span> Made for the little things that make your shop.</div>
       </section>
@@ -473,30 +625,62 @@ function pageDescription(page: Page, role: Role) {
   return descriptions[page];
 }
 
-function Overview({ role, invoices, onOpenInvoices, onManageStock, onChangePeriod }: { role: Role; invoices: Invoice[]; onOpenInvoices: () => void; onManageStock: () => void; onChangePeriod: () => void }) {
-  const stats = role === "admin"
-    ? [
-      { label: "Net sales", value: "₹ 48,290", change: "+12.8%", note: "vs. last week", icon: CircleDollarSign, tone: "green", bars: [30, 48, 37, 62, 48, 78, 56, 88, 65, 92, 75, 100] },
-      { label: "Orders", value: "126", change: "+8.2%", note: "vs. last week", icon: ShoppingBag, tone: "blue", bars: [36, 52, 45, 70, 56, 82, 62, 92, 70, 85, 67, 100] },
-      { label: "Average order", value: "₹ 383", change: "+4.1%", note: "vs. last week", icon: Wallet, tone: "peach", bars: [40, 35, 54, 46, 65, 54, 74, 60, 82, 67, 88, 100] },
-      { label: "Payments due", value: "₹ 8,640", change: "3 invoices", note: "need attention", icon: Clock3, tone: "purple", bars: [68, 75, 58, 80, 65, 86, 73, 92, 82, 100, 89, 96] },
-    ]
-    : [
-      { label: "My sales today", value: "₹ 12,480", change: "+9.4%", note: "vs. your last shift", icon: CircleDollarSign, tone: "green", bars: [30, 48, 37, 62, 48, 78, 56, 88, 65, 92, 75, 100] },
-      { label: "Invoices created", value: "18", change: "+3 today", note: "vs. last shift", icon: FileText, tone: "blue", bars: [36, 52, 45, 70, 56, 82, 62, 92, 70, 85, 67, 100] },
-      { label: "Collected", value: "₹ 10,200", change: "82%", note: "of today's sales", icon: Wallet, tone: "peach", bars: [40, 35, 54, 46, 65, 54, 74, 60, 82, 67, 88, 100] },
-      { label: "Payments due", value: "₹ 2,280", change: "2 invoices", note: "for follow-up", icon: Clock3, tone: "purple", bars: [68, 75, 58, 80, 65, 86, 73, 92, 82, 100, 89, 96] },
-    ];
+function Overview({
+  invoices,
+  products,
+  summary,
+  onOpenInvoices,
+  onManageStock,
+  onChangePeriod,
+}: {
+  invoices: InvoiceRecord[];
+  products: ProductRecord[];
+  summary: DashboardSummary;
+  onOpenInvoices: () => void;
+  onManageStock: () => void;
+  onChangePeriod: () => void;
+}) {
+  const trend = summary.salesTrend;
+  const chartMax = Math.max(...trend.map((item) => item.total), 1000);
+  const chartPoints = trend.map((item, index) => {
+    const x = trend.length > 1 ? (index / (trend.length - 1)) * 640 : 320;
+    const y = 160 - (item.total / chartMax) * 130;
+    return { x, y };
+  });
+  const chartLine = chartPoints.map((point) => `${point.x},${point.y}`).join(" ");
+  const chartFill = chartPoints.length
+    ? `M ${chartLine.replaceAll(" ", " L ")} L 640 180 L 0 180 Z`
+    : "";
+  const miniBars = trend.map((item) => Math.max((item.total / chartMax) * 100, item.total > 0 ? 8 : 0));
+  const paymentMethods = summary.paymentMethods;
+  const paymentCount = paymentMethods.reduce((total, item) => total + item.count, 0);
+  const paymentColors = ["#84a965", "#e8bc8d", "#d4dfc8", "#a99bc7"];
+  let paymentStart = 0;
+  const paymentGradient = paymentCount
+    ? paymentMethods.map((item, index) => {
+      const end = paymentStart + (item.count / paymentCount) * 100;
+      const segment = `${paymentColors[index]} ${paymentStart}% ${end}%`;
+      paymentStart = end;
+      return segment;
+    }).join(", ")
+    : "#e8eee5 0 100%";
+  const paymentTotal = paymentMethods.reduce((total, item) => total + item.total, 0);
+  const lowStock = products.filter((product) => product.stock <= 5).slice(0, 3);
 
   return (
     <>
       <div className="stats-grid">
-        {stats.map(({ label, value, change, note, icon: Icon, tone, bars }) => (
+        {[
+          { label: "Sales this week", value: currency(trend.reduce((total, item) => total + item.total, 0)), change: `${summary.invoicesToday} today`, note: `${summary.invoicesToday} invoices today`, icon: CircleDollarSign, tone: "green" },
+          { label: "Invoices today", value: String(summary.invoicesToday), change: "today", note: "created in your shop", icon: FileText, tone: "blue" },
+          { label: "Average sale today", value: currency(summary.averageToday), change: "today", note: "per invoice", icon: Wallet, tone: "peach" },
+          { label: "Payments due", value: currency(summary.paymentsDue), change: `${summary.pendingCount} invoices`, note: "need follow-up", icon: Clock3, tone: "purple" },
+        ].map(({ label, value, change, note, icon: Icon, tone }) => (
           <article className="stat-card" key={label}>
             <div className={`stat-icon icon-${tone}`}><Icon size={18} strokeWidth={1.9} /></div>
             <div className="stat-copy"><span>{label}</span><strong>{value}</strong></div>
-            <div className="stat-bottom"><span className="stat-change"><ArrowUpRight size={13} />{change}</span><span>{note}</span></div>
-            <div className={`mini-bars mini-${tone}`} aria-hidden="true">{bars.map((height, index) => <i key={index} style={{ height: `${height}%` }} />)}</div>
+            <div className="stat-bottom"><span className="stat-change">{change}</span><span>{note}</span></div>
+            <div className={`mini-bars mini-${tone}`} aria-hidden="true">{miniBars.map((height, index) => <i key={index} style={{ height: `${height}%` }} />)}</div>
           </article>
         ))}
       </div>
@@ -504,34 +688,36 @@ function Overview({ role, invoices, onOpenInvoices, onManageStock, onChangePerio
       <div className="dashboard-grid">
         <section className="panel sales-panel">
           <div className="panel-header">
-            <div><h2>Sales overview</h2><p>A good week, so far.</p></div>
-            <button className="button button-small button-secondary" onClick={onChangePeriod}>This week <ChevronDown size={13} /></button>
+            <div><h2>Sales overview</h2><p>Daily sales from your invoices.</p></div>
+            <button className="button button-small button-secondary" onClick={onChangePeriod}>Last 7 days <ChevronDown size={13} /></button>
           </div>
-          <div className="chart-summary"><strong>₹ 48,290</strong><span className="chart-positive"><ArrowUpRight size={14} /> 12.8%</span><small>vs. last week</small></div>
+          <div className="chart-summary"><strong>{currency(trend.reduce((total, item) => total + item.total, 0))}</strong><small>total for the last 7 days</small></div>
           <div className="chart-area">
-            <div className="chart-y-labels"><span>₹15k</span><span>₹10k</span><span>₹5k</span><span>₹0</span></div>
+            <div className="chart-y-labels"><span>{compactCurrency(chartMax)}</span><span>{compactCurrency(Math.round(chartMax * 2 / 3))}</span><span>{compactCurrency(Math.round(chartMax / 3))}</span><span>₹0</span></div>
             <div className="chart-plot">
               {[0, 1, 2, 3].map((line) => <span className="chart-gridline" key={line} style={{ top: `${line * 33.333}%` }} />)}
-              <svg className="chart-svg" viewBox="0 0 640 180" preserveAspectRatio="none" aria-label="Weekly sales trend" role="img">
-                <defs><linearGradient id="salesFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="#9ccf77" stopOpacity=".34" /><stop offset="100%" stopColor="#9ccf77" stopOpacity="0" /></linearGradient></defs>
-                <path d="M0 137 C38 122 42 110 86 119 S142 103 181 111 S236 76 274 91 S328 81 367 89 S414 48 457 64 S505 36 547 53 S596 21 640 29 L640 180 L0 180Z" fill="url(#salesFill)" />
-                <path d="M0 137 C38 122 42 110 86 119 S142 103 181 111 S236 76 274 91 S328 81 367 89 S414 48 457 64 S505 36 547 53 S596 21 640 29" fill="none" stroke="#719a50" strokeWidth="3" vectorEffect="non-scaling-stroke" />
-                <circle cx="640" cy="29" r="5" fill="#719a50" stroke="white" strokeWidth="3" vectorEffect="non-scaling-stroke" />
-              </svg>
-              <div className="chart-x-labels"><span>Thu</span><span>Fri</span><span>Sat</span><span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span></div>
+              {chartPoints.length > 0 ? (
+                <svg className="chart-svg" viewBox="0 0 640 180" preserveAspectRatio="none" aria-label="Sales for the last seven days" role="img">
+                  <defs><linearGradient id="salesFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="#9ccf77" stopOpacity=".34" /><stop offset="100%" stopColor="#9ccf77" stopOpacity="0" /></linearGradient></defs>
+                  <path d={chartFill} fill="url(#salesFill)" />
+                  <polyline points={chartLine} fill="none" stroke="#719a50" strokeWidth="3" vectorEffect="non-scaling-stroke" />
+                  {chartPoints.map((point, index) => <circle key={trend[index].day} cx={point.x} cy={point.y} r="4" fill="#719a50" stroke="white" strokeWidth="2" vectorEffect="non-scaling-stroke" />)}
+                </svg>
+              ) : <div className="chart-empty">Your sales will appear here after the first invoice.</div>}
+              <div className="chart-x-labels">{trend.map((item) => <span key={item.day}>{new Date(`${item.day}T12:00:00`).toLocaleDateString("en-IN", { weekday: "short" })}</span>)}</div>
             </div>
           </div>
-          <div className="chart-legend"><span><i className="legend-dot" /> This week</span><span><i className="legend-dot legend-muted" /> Last week</span></div>
+          <div className="chart-legend"><span><i className="legend-dot" /> Sales from saved invoices</span></div>
         </section>
 
         <section className="panel payments-panel">
-          <div className="panel-header"><div><h2>Payments</h2><p>How customers paid today.</p></div><button className="icon-button" aria-label="More payment options"><MoreHorizontal size={19} /></button></div>
-          <div className="payment-total"><strong>₹ 48,290</strong><span>total collected</span></div>
-          <div className="payment-ring-wrap"><div className="payment-ring"><div className="ring-center"><strong>126</strong><span>payments</span></div></div></div>
+          <div className="panel-header"><div><h2>Payment methods</h2><p>From saved invoices.</p></div><button className="icon-button" aria-label="Refresh shop data" onClick={onChangePeriod}><MoreHorizontal size={19} /></button></div>
+          <div className="payment-total"><strong>{currency(paymentTotal)}</strong><span>invoice value</span></div>
+          <div className="payment-ring-wrap"><div className="payment-ring" style={{ background: `conic-gradient(${paymentGradient})` }}><div className="ring-center"><strong>{paymentCount}</strong><span>invoices</span></div></div></div>
           <div className="payment-legend">
-            <span><i className="legend-dot pay-upi" /> UPI <b>48%</b></span>
-            <span><i className="legend-dot pay-card" /> Card <b>29%</b></span>
-            <span><i className="legend-dot pay-cash" /> Cash <b>23%</b></span>
+            {paymentMethods.map((item, index) => (
+              <span key={item.method}><i className="legend-dot" style={{ background: paymentColors[index] }} /> {item.method} <b>{paymentCount ? Math.round((item.count / paymentCount) * 100) : 0}%</b></span>
+            ))}
           </div>
         </section>
       </div>
@@ -545,15 +731,16 @@ function Overview({ role, invoices, onOpenInvoices, onManageStock, onChangePerio
           <InvoiceTable invoices={invoices.slice(0, 4)} compact />
         </section>
         <section className="panel stock-panel">
-          <div className="panel-header"><div><h2>Running low</h2><p>Restock before it sells out.</p></div><span className="stock-count">3 items</span></div>
+          <div className="panel-header"><div><h2>Running low</h2><p>Products with 5 or fewer units.</p></div><span className="stock-count">{summary.lowStockCount} items</span></div>
           <div className="stock-list">
-            {products.filter((product) => product.stock < 8).slice(0, 3).map((product) => (
+            {lowStock.map((product) => (
               <div className="stock-row" key={product.sku}>
-                <div className={`product-thumb ${product.color}`}>{product.icon}</div>
+                <div className={`product-thumb ${productArt(product.category).color}`}>{productArt(product.category).icon}</div>
                 <div className="stock-product"><strong>{product.name}</strong><span>{product.sku}</span></div>
                 <span className={`stock-pill ${product.stock <= 4 ? "stock-critical" : ""}`}><AlertTriangle size={12} /> {product.stock} left</span>
               </div>
             ))}
+            {lowStock.length === 0 && <p className="stock-empty">{products.length ? "No low-stock products. Nice work!" : "Add products to start tracking stock."}</p>}
           </div>
           <button className="stock-link" onClick={onManageStock}>Manage stock <ArrowRight size={14} /></button>
         </section>
@@ -562,8 +749,8 @@ function Overview({ role, invoices, onOpenInvoices, onManageStock, onChangePerio
   );
 }
 
-function InvoiceTable({ invoices, compact = false }: { invoices: Invoice[]; compact?: boolean }) {
-  if (invoices.length === 0) return <div className="empty-state"><Search size={22} /><strong>No invoices found</strong><span>Try a different search.</span></div>;
+function InvoiceTable({ invoices, compact = false, emptyMessage = "No invoices yet", emptyHelp = "Create an invoice to see it here." }: { invoices: InvoiceRecord[]; compact?: boolean; emptyMessage?: string; emptyHelp?: string }) {
+  if (invoices.length === 0) return <div className="empty-state"><FileText size={22} /><strong>{emptyMessage}</strong><span>{emptyHelp}</span></div>;
   return (
     <div className={`table-scroll ${compact ? "table-compact" : ""}`}>
       <table className="data-table">
@@ -585,34 +772,46 @@ function InvoiceTable({ invoices, compact = false }: { invoices: Invoice[]; comp
   );
 }
 
-function InvoicesPage({ invoices, search }: { invoices: Invoice[]; search: string }) {
+function InvoicesPage({ invoices, search }: { invoices: InvoiceRecord[]; search: string }) {
   return <section className="panel full-panel list-panel">
-    <div className="list-toolbar"><div><span className="result-count">{invoices.length} invoices</span><span className="list-caption"> · All activity in one place</span></div><button className="button button-secondary button-small" onClick={() => window.print()}><Download size={14} /> Download</button></div>
-    <InvoiceTable invoices={invoices} />
-    {search && invoices.length === 0 && <span className="sr-only">No invoice matches {search}</span>}
+    <div className="list-toolbar"><div><span className="result-count">{invoices.length} invoices</span><span className="list-caption"> · Latest 200 invoices</span></div><button className="button button-secondary button-small" onClick={() => window.print()}><Download size={14} /> Download</button></div>
+    <InvoiceTable invoices={invoices} emptyMessage={search ? "No invoices found" : "No invoices yet"} emptyHelp={search ? "Try a different search." : "Create an invoice to see it here."} />
   </section>;
 }
 
-function ProductsPage({ search }: { search: string }) {
+function ProductsPage({ products, search }: { products: ProductRecord[]; search: string }) {
   const filtered = products.filter((product) => `${product.name} ${product.category} ${product.sku}`.toLowerCase().includes(search.toLowerCase()));
+  if (filtered.length === 0) {
+    return <div className="panel empty-state"><Boxes size={22} /><strong>{search ? "No products found" : "No products yet"}</strong><span>{search ? "Try a different search." : "Use Add product to create your first item."}</span></div>;
+  }
   return <div className="catalog-grid">
-    {filtered.map((product) => <article className="panel catalog-card" key={product.sku}>
-      <div className={`catalog-art ${product.color}`}><span>{product.icon}</span><button className="icon-button" aria-label={`More options for ${product.name}`}><MoreHorizontal size={19} /></button></div>
-      <div className="catalog-info"><span className="catalog-category">{product.category}</span><h2>{product.name}</h2><div className="catalog-meta"><span>{product.sku}</span><span className={product.stock < 8 ? "text-warning" : ""}>{product.stock} in stock</span></div><strong>{currency(product.price)}</strong></div>
-    </article>)}
-    {filtered.length === 0 && <div className="panel empty-state"><Search size={22} /><strong>No products found</strong><span>Try a different search.</span></div>}
+    {filtered.map((product) => {
+      const art = productArt(product.category);
+      return <article className="panel catalog-card" key={product.id}>
+        <div className={`catalog-art ${art.color}`}><span>{art.icon}</span></div>
+        <div className="catalog-info"><span className="catalog-category">{product.category}</span><h2>{product.name}</h2><div className="catalog-meta"><span>{product.sku}</span><span className={product.stock <= 5 ? "text-warning" : ""}>{product.stock} in stock</span></div><strong>{currency(product.price)}</strong></div>
+      </article>;
+    })}
   </div>;
 }
 
-function CustomersPage({ search }: { search: string }) {
+function CustomersPage({ customers, search }: { customers: CustomerRecord[]; search: string }) {
   const filtered = customers.filter((customer) => customer.name.toLowerCase().includes(search.toLowerCase()));
   return <section className="panel full-panel list-panel">
     <div className="list-toolbar"><div><span className="result-count">{filtered.length} customers</span><span className="list-caption"> · Your growing community</span></div></div>
     <div className="table-scroll"><table className="data-table"><thead><tr><th>CUSTOMER</th><th>MEMBER SINCE</th><th>ORDERS</th><th>TOTAL SPENT</th><th /></tr></thead>
-      <tbody>{filtered.map((customer) => <tr key={customer.name}><td><div className="customer-cell"><div className={`avatar avatar-${customer.color}`}>{customer.initials}</div><span>{customer.name}</span></div></td><td className="muted-cell">{customer.since}</td><td>{customer.orders}</td><td className="amount-cell">{currency(customer.spent)}</td><td><button className="row-menu" aria-label={`More options for ${customer.name}`}><MoreHorizontal size={18} /></button></td></tr>)}</tbody>
+      <tbody>{filtered.map((customer) => <tr key={customer.id}><td><div className="customer-cell"><div className={`avatar avatar-${customer.color}`}>{customer.initials}</div><span>{customer.name}</span></div></td><td className="muted-cell">{customer.since}</td><td>{customer.orders}</td><td className="amount-cell">{currency(customer.spent)}</td><td><button className="row-menu" aria-label={`More options for ${customer.name}`}><MoreHorizontal size={18} /></button></td></tr>)}</tbody>
     </table></div>
-    {filtered.length === 0 && <div className="empty-state"><Search size={22} /><strong>No customers found</strong><span>Try a different search.</span></div>}
+    {filtered.length === 0 && <div className="empty-state"><Search size={22} /><strong>{search ? "No customers found" : "No customers yet"}</strong><span>{search ? "Try a different search." : "Create an invoice to add your first customer."}</span></div>}
   </section>;
+}
+
+function productArt(category: string): { color: string; icon: string } {
+  const normalized = category.toLowerCase();
+  if (normalized.includes("accessor")) return { color: "product-lilac", icon: "👜" };
+  if (normalized.includes("home")) return { color: "product-peach", icon: "☕" };
+  if (normalized.includes("station")) return { color: "product-sage", icon: "📔" };
+  return { color: "product-yellow", icon: "📦" };
 }
 
 function TeamPage({ search }: { search: string }) {

@@ -199,12 +199,18 @@ h1 { margin-bottom: 6px; color: #263832; font: 800 25px/1.2 "Manrope", sans-seri
 .list-toolbar { display: flex; min-height: 32px; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .result-count { color: #43544a; font-size: 10px; font-weight: 700; }
 .list-caption { color: #9ba59e; font-size: 9px; }
+.data-notice, .data-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 13px; padding: 10px 12px; border: 1px solid #e8ede3; border-radius: 9px; color: #61745b; background: #f7faf4; font-size: 10px; }
+.data-error { border-color: #f0dfd6; color: #965d4b; background: #fff8f4; }
+.data-error button { flex: 0 0 auto; padding: 4px 7px; border: 0; border-radius: 5px; color: #86543f; background: #f8e9df; font-size: 9px; font-weight: 700; }
+.data-error button:hover { background: #f2ded1; }
 .list-panel .data-table th { padding-top: 10px; }
 .list-panel .data-table td { height: 53px; }
 .role-legend { display: inline-flex; align-items: center; gap: 6px; color: #819076; font-size: 9px; }
 .empty-state { display: flex; min-height: 180px; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: #a0aaa3; }
 .empty-state strong { color: #607066; font-size: 11px; }
 .empty-state span { font-size: 9px; }
+.chart-empty { position: absolute; inset: 20px 10px 25px; display: grid; place-items: center; color: #98a39b; font-size: 9px; text-align: center; }
+.stock-empty { margin: 25px 0 8px; color: #98a39b; font-size: 9px; text-align: center; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; clip-path: inset(50%); }
 .catalog-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 13px; }
 .catalog-card { overflow: hidden; }
@@ -257,8 +263,11 @@ h1 { margin-bottom: 6px; color: #263832; font: 800 25px/1.2 "Manrope", sans-seri
 .amount-input { display: flex; align-items: center; gap: 8px; color: #8e9b90; }
 .amount-input input { width: 100%; border: 0; outline: 0; color: #35473c; background: transparent; font-size: 11px; }
 .amount-input input::-webkit-inner-spin-button { appearance: none; }
+.product-form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.optional-label { color: #9ba69e; font-size: 8px; font-weight: 400; }
 .modal-note { display: flex; align-items: center; gap: 7px; margin: 14px 0 18px; color: #97a198; font-size: 8px; }
 .modal-submit { width: 100%; }
+.auth-error { margin: 13px 0 0; padding: 9px 10px; border: 1px solid #f0dfd6; border-radius: 7px; color: #965d4b; background: #fff8f4; font-size: 9px; line-height: 1.5; }
 .toast { position: fixed; right: 24px; bottom: 24px; z-index: 60; display: flex; align-items: center; gap: 9px; max-width: calc(100vw - 32px); padding: 11px 15px 11px 11px; border: 1px solid #e6eddf; border-radius: 10px; color: #435447; background: #fff; box-shadow: 0 8px 28px rgba(31,53,40,.14); font-size: 10px; animation: modal-in .18s ease-out; }
 .toast-check { display: grid; width: 22px; height: 22px; place-items: center; border-radius: 50%; color: #fff; background: #7da36a; }
 .mobile-backdrop { display: none; }
