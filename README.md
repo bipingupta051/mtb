@@ -44,7 +44,7 @@ Manual billing is slow and often leads to calculation mistakes, lost records, an
 
 | Area | Technology |
 |---|---|
-| Frontend | React.js, TypeScript, Tailwind CSS |
+| Frontend | React, TypeScript, Vite, CSS |
 | Backend | Node.js, Express.js |
 | Database | PostgreSQL |
 | Authentication | AWS Cognito or JWT |
@@ -84,13 +84,14 @@ Production deployment will use HTTPS, environment-specific configuration, encryp
 
 ```text
 myapp/
-|-- frontend/          # React web application
-|-- backend/           # Express API and business logic
-|-- infrastructure/    # Terraform AWS configuration
-|-- database/          # Migrations and seed data
-|-- docs/              # Architecture and API documentation
-|-- .github/workflows/ # CI/CD pipelines
-|-- docker-compose.yml
+|-- src/                # React dashboard UI prototype
+|-- index.html          # Vite application entry point
+|-- package.json        # Frontend dependencies and scripts
+|-- create_myapp_presentation.py
+|-- myapp_architecture.pptx
+|-- backend/            # Planned Express API
+|-- infrastructure/     # Planned Terraform AWS configuration
+|-- database/           # Planned migrations and seed data
 `-- README.md
 ```
 
@@ -112,7 +113,18 @@ git clone https://github.com/bipingupta051/mtb.git
 cd mtb
 ```
 
-The application source code and local setup instructions will be added as development begins.
+The current frontend is a sample-data UI prototype. Backend APIs, persistent storage, and production authentication are not implemented yet.
+
+## Run the UI prototype
+
+The responsive React dashboard offers a Shopkeeper-only entry point: new users can register a shop profile, while returning users can choose sign in. Demo account details exist only in the current browser session; passwords are not stored or verified, and this is not production authentication.
+
+```bash
+npm install
+npm run dev
+```
+
+Run `npm run build` to type-check and create a production build in `dist/`.
 
 ## Project Presentation
 
@@ -127,7 +139,7 @@ This creates `myapp_architecture.pptx` in the project directory. The deck presen
 
 ## Environment Variables
 
-Create the appropriate environment files only after the application modules are added. A typical production configuration will include:
+When the backend is implemented, its production configuration will include values such as:
 
 ```env
 NODE_ENV=production
