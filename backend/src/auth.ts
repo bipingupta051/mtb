@@ -18,6 +18,11 @@ declare global {
 const cookieName = "myapp_session";
 const sessionDurationMs = 7 * 24 * 60 * 60 * 1000;
 
+function useSecureCookies(): boolean {
+  const setting = process.env.COOKIE_SECURE;
+  return setting === undefined ? process.env.NODE_ENV === "production" : setting === "true";
+}
+
 function getJwtSecret(): string {
   const secret = process.env.JWT_SECRET;
   if (!secret || secret.length < 32) {
@@ -34,7 +39,7 @@ export function setSessionCookie(response: Response, context: AuthContext): void
   );
   response.cookie(cookieName, token, {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: useSecureCookies(),
     sameSite: "lax",
     path: "/",
     maxAge: sessionDurationMs,
@@ -44,7 +49,7 @@ export function setSessionCookie(response: Response, context: AuthContext): void
 export function clearSessionCookie(response: Response): void {
   response.clearCookie(cookieName, {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: useSecureCookies(),
     sameSite: "lax",
     path: "/",
   });
